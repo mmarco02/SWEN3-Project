@@ -131,6 +131,16 @@ public class DocumentService {
         return saved;
     }
 
+    // called when the OCR worker reports the recognized text
+    @Transactional
+    public Document saveContent(Long id, String content) {
+        Document document = fetchById(id);
+        document.setContent(content);
+        Document saved = documentRepository.saveAndFlush(document);
+        log.info("Stored OCR text of document {} ({} characters)", id, content.length());
+        return saved;
+    }
+
     @Transactional
     public void delete(Long id) {
         Document document = fetchById(id);

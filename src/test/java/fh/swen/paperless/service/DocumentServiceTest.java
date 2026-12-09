@@ -292,6 +292,27 @@ class DocumentServiceTest {
     }
 
     @Test
+    void saveContent_storesOcrText() {
+        when(documentRepository.findById(10L)).thenReturn(Optional.of(document));
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Document result = documentService.saveContent(10L, "Hello World");
+
+        assertThat(result.getContent()).isEqualTo("Hello World");
+        verify(documentRepository).saveAndFlush(document);
+    }
+
+    @Test
+    void saveContent_throwsNotFound_whenDocumentMissing() {
+        // Dokument wurde während der OCR gelöscht
+        when(documentRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> documentService.saveContent(99L, "Hello World"))
+                .isInstanceOf(NotFoundException.class);
+        verify(documentRepository, never()).saveAndFlush(any(Document.class));
+    }
+
+    @Test
     void delete_removesDocumentAndFile_whenFound() {
         document.setStorageKey("key-1");
         when(documentRepository.findById(10L)).thenReturn(Optional.of(document));
