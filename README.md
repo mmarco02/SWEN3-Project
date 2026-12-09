@@ -10,9 +10,9 @@ Geplanter Funktionsumfang:
 
 ## Architektur / Technologien
 **Backend:** Java 25, Spring Boot 4, Spring Data JPA, PostgreSQL, MapStruct (Mapping Entity ↔ DTO), MinIO (Datei-Speicher), RabbitMQ (Spring AMQP)
-**OCR-Worker:** eigene Spring-Boot-Anwendung in `/ocr-worker`, bekommt die hochgeladenen Dokumente über RabbitMQ
+**OCR-Worker:** eigene Spring-Boot-Anwendung in `/ocr-worker`, bekommt die hochgeladenen Dokumente über RabbitMQ, lädt sie aus MinIO und liest den Text mit Tesseract (Tess4J) aus
 **Frontend:** Vue.js + nginx
-**Geplant:** OCR mit Tesseract, Elasticsearch, Google Gemini
+**Geplant:** Elasticsearch, Google Gemini
 
 ### Komponenten
 Alle Dienste laufen als eigene Container in `docker-compose.yaml`:
@@ -78,7 +78,21 @@ REST ── document.uploaded ──▶ Exchange paperless.documents (topic) ─
 - **Fehler:** Ist RabbitMQ beim Upload nicht erreichbar, wird der Upload zurückgerollt (Datei wird aus MinIO entfernt) und der Client bekommt `503`. Messages, die der Worker nicht verarbeiten kann, landen in der Dead Letter Queue `paperless.ocr.dlq` statt endlos neu zugestellt zu werden.
 - Exchange und Queues werden von REST-Server und Worker gleich deklariert, die Startreihenfolge ist egal. Die Namen sind in beiden `application.properties` unter `paperless.messaging.*` konfiguriert.
 
-In Sprint 3 ist der Worker noch "leer": er loggt die empfangene Message, die OCR folgt in Sprint 4.
+### OCR
+Der Worker lädt die Datei über den `storageKey` aus MinIO und liest den Text mit [Tesseract](https://github.com/tesseract-ocr/tesseract) aus:
+
+- **Tess4J** (`net.sourceforge.tess4j:tess4j`) ist der Java-Wrapper für die native Tesseract-Bibliothek. Einen offiziellen Spring-Boot-Starter gibt es nicht, Tess4J wird als normale Dependency eingebunden.
+- Tesseract liest nur Bilder. PDFs werden deshalb mit **PDFBox** (kommt mit Tess4J) Seite für Seite als Graustufenbild gerendert (300 dpi) und einzeln erkannt. Bilder (PNG, JPEG, GIF) gehen direkt an Tesseract.
+- Tesseract selbst und die Sprachdaten (Deutsch + Englisch) werden im `ocr-worker/Dockerfile` per `apt` installiert. Lokal ohne Tesseract laufen die Unit-Tests trotzdem, nur die echte OCR schlägt dann mit einer `OcrException` fehl.
+- Konfiguration in `ocr-worker/src/main/resources/application.properties`: `ocr.tessdata-path`, `ocr.language` (`deu+eng`), `ocr.dpi`.
+- MinIO und Tesseract sind Service Agents hinter Interfaces (`FileStorage`, `OcrEngine`), der `OcrService` kennt nur diese.
+
+Ergebnis prüfen (Dokument über http://localhost hochladen):
+```bash
+docker compose logs -f ocr-worker
+# ... OCR for document 2 finished: 41 characters
+```
+Der erkannte Text wird im nächsten Schritt in Elasticsearch indexiert und an den REST-Server zurückgeschickt.
 
 ## Fehlerbehandlung
 Jede Schicht hat ihre eigenen Exceptions, der `GlobalExceptionHandler` macht daraus `ProblemDetail`-Antworten. Interne Details werden nur geloggt, nie an den Client geschickt.
@@ -91,7 +105,11 @@ Jede Schicht hat ihre eigenen Exceptions, der `GlobalExceptionHandler` macht dar
 | Data Access Layer | `DataAccessException` von Spring Data | 500 |
 | sonstige Fehler | `Exception` | 500 |
 
-Im OCR-Worker führt eine unvollständige Message zu einer `InvalidMessageException`, die Message wird abgelehnt und in die Dead Letter Queue verschoben.
+Im OCR-Worker wird eine Message abgelehnt und in die Dead Letter Queue verschoben, wenn
+
+- sie unvollständig ist (`InvalidMessageException`),
+- die Datei kein lesbares PDF oder Bild ist, z. B. kaputt oder WebP (`UnreadableDocumentException`),
+- MinIO oder Tesseract fehlschlagen (`FileStorageException` / `OcrException`, Unterklassen von `ServiceAgentException`).
 
 ## Design-Entscheidungen
 
@@ -228,9 +246,9 @@ Jede Schicht wird für sich getestet, alles, was außerhalb der Schicht liegt, w
 | Mapper | `DocumentMapperTest`, `UserMapperTest`, `TagMapperTest` | Generierte Mapper über `Mappers.getMapper(...)`, ohne Spring. |
 | Hilfsklassen | `PasswordHasherTest` | Direkt, ohne Mocks. |
 | Anwendung | `PaperlessApplicationTests` | `@SpringBootTest` mit H2 statt PostgreSQL: der Spring-Kontext startet mit allen Beans. |
-| OCR-Worker | `DocumentUploadedListenerTest`, `OcrServiceTest`, `OcrWorkerApplicationTests` | Listener mit gemocktem `OcrService` (ungültige Messages gehen in die Dead Letter Queue). Außerdem wird geprüft, dass die JSON-Message des REST-Servers korrekt gelesen wird. |
+| OCR-Worker | `DocumentUploadedListenerTest`, `OcrServiceTest`, `TesseractOcrEngineTest`, `MinioFileStorageTest`, `OcrWorkerApplicationTests` | Listener mit gemocktem `OcrService` (ungültige Messages und Fehler gehen in die Dead Letter Queue). `OcrServiceTest` mockt MinIO und Tesseract und prüft mit echten PDFs/Bildern, dass jede PDF-Seite erkannt wird. `TesseractOcrEngineTest` mockt das native Tesseract, läuft also ohne Installation. Außerdem wird geprüft, dass die JSON-Message des REST-Servers korrekt gelesen wird. |
 
-**Coverage:** JaCoCo erstellt bei jedem `./mvnw test` einen Report unter `target/site/jacoco/index.html` (bzw. `ocr-worker/target/site/jacoco/index.html`). Stand Ende Sprint 3: REST-Server 112 Tests, ca. 94 % Coverage; OCR-Worker 6 Tests, ca. 98 %.
+**Coverage:** JaCoCo erstellt bei jedem `./mvnw test` einen Report unter `target/site/jacoco/index.html` (bzw. `ocr-worker/target/site/jacoco/index.html`). Stand: REST-Server 112 Tests, ca. 94 % Coverage; OCR-Worker 17 Tests, ca. 97 %.
 
 Die CI führt alle Tests bei jedem Pull Request aus (siehe unten). End-to-End-Tests mit echten Diensten folgen als Integrationstest in Sprint 6.
 

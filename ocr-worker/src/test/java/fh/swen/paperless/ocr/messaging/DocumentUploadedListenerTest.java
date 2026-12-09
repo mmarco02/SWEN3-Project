@@ -1,6 +1,8 @@
 package fh.swen.paperless.ocr.messaging;
 
 import fh.swen.paperless.ocr.domain.OcrJob;
+import fh.swen.paperless.ocr.exception.OcrException;
+import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
 import fh.swen.paperless.ocr.service.OcrService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,6 +16,7 @@ import java.time.LocalDateTime;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class DocumentUploadedListenerTest {
@@ -44,6 +47,28 @@ class DocumentUploadedListenerTest {
                 .hasMessageContaining("storageKey");
 
         verifyNoInteractions(ocrService);
+    }
+
+    @Test
+    void onDocumentUploaded_rejectsMessage_whenDocumentUnreadable() {
+        OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
+        when(ocrService.process(job)).thenThrow(new UnreadableDocumentException("Document 10 is not a readable PDF"));
+
+        // kaputte Datei: erneutes Zustellen hilft nicht -> Dead Letter Queue
+        assertThatThrownBy(() -> listener.onDocumentUploaded(event(10L, "key-1")))
+                .isInstanceOf(AmqpRejectAndDontRequeueException.class)
+                .hasMessageContaining("not a readable PDF");
+    }
+
+    @Test
+    void onDocumentUploaded_rejectsMessage_whenServiceAgentFails() {
+        OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
+        OcrException tesseractMissing = new OcrException("OCR failed", new UnsatisfiedLinkError("tesseract"));
+        when(ocrService.process(job)).thenThrow(tesseractMissing);
+
+        assertThatThrownBy(() -> listener.onDocumentUploaded(event(10L, "key-1")))
+                .isInstanceOf(AmqpRejectAndDontRequeueException.class)
+                .hasCause(tesseractMissing);
     }
 
     @Test
