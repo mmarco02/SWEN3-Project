@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doThrow;
 
 @ExtendWith(MockitoExtension.class)
 class DocumentUploadedListenerTest {
@@ -52,7 +52,7 @@ class DocumentUploadedListenerTest {
     @Test
     void onDocumentUploaded_rejectsMessage_whenDocumentUnreadable() {
         OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
-        when(ocrService.process(job)).thenThrow(new UnreadableDocumentException("Document 10 is not a readable PDF"));
+        doThrow(new UnreadableDocumentException("Document 10 is not a readable PDF")).when(ocrService).process(job);
 
         // kaputte Datei: erneutes Zustellen hilft nicht -> Dead Letter Queue
         assertThatThrownBy(() -> listener.onDocumentUploaded(event(10L, "key-1")))
@@ -64,7 +64,7 @@ class DocumentUploadedListenerTest {
     void onDocumentUploaded_rejectsMessage_whenServiceAgentFails() {
         OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
         OcrException tesseractMissing = new OcrException("OCR failed", new UnsatisfiedLinkError("tesseract"));
-        when(ocrService.process(job)).thenThrow(tesseractMissing);
+        doThrow(tesseractMissing).when(ocrService).process(job);
 
         assertThatThrownBy(() -> listener.onDocumentUploaded(event(10L, "key-1")))
                 .isInstanceOf(AmqpRejectAndDontRequeueException.class)

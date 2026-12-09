@@ -21,6 +21,8 @@ public class DocumentDTO {
     private Long ownerId;
     private String ownerUsername;
     private List<String> tags;
+    // OCR text, null while the OCR is still running
+    private String content;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -123,6 +123,14 @@ onMounted(load)
       <FilePreview :url="fileUrl" :content-type="document.contentType" :name="document.fileName" />
     </section>
 
+    <section v-if="document.fileName" class="card">
+      <h2>Text</h2>
+      <!-- content is null until the OCR worker has reported back -->
+      <p v-if="document.content === null" class="muted">Text recognition in progress, reload the page in a moment.</p>
+      <p v-else-if="!document.content" class="muted">No text recognized</p>
+      <pre v-else class="ocr-text">{{ document.content }}</pre>
+    </section>
+
     <section class="card">
       <h2>Tags</h2>
       <p v-if="!assignedTags.length" class="muted">No tags</p>
@@ -144,5 +152,16 @@ onMounted(load)
 <style scoped>
 .details {
   margin-top: 1rem;
+}
+
+.ocr-text {
+  max-height: 20rem;
+  overflow: auto;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--beige);
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+  font-family: inherit;
 }
 </style>

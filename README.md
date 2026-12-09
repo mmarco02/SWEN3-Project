@@ -35,6 +35,9 @@ flowchart LR
     rest -- Dateien --> minio
     rest -- document.uploaded --> rabbitmq
     rabbitmq -- "Queue paperless.ocr" --> ocr
+    ocr -- "Datei laden" --> minio
+    ocr -- document.ocr-completed --> rabbitmq
+    rabbitmq -- "Queue paperless.rest.ocr-completed" --> rest
     style es stroke-dasharray: 5 5
 ```
 
@@ -63,18 +66,25 @@ flowchart TB
 - **Service Agents** (`FileStorage`, `DocumentEventPublisher`) kapseln die externen Systeme. Die Services kennen nur die Interfaces, die Implementierungen für MinIO und RabbitMQ werden per Dependency Injection eingesetzt.
 
 ## Messaging (RabbitMQ)
-Nach einem erfolgreichen Upload schickt der REST-Server ein Event an RabbitMQ, der OCR-Worker verarbeitet es asynchron:
+Nach einem erfolgreichen Upload schickt der REST-Server ein Event an RabbitMQ, der OCR-Worker verarbeitet es asynchron und schickt den erkannten Text zurück:
 
 ```
-REST ── document.uploaded ──▶ Exchange paperless.documents (topic) ──▶ Queue paperless.ocr ──▶ OCR-Worker
-                                                                         │ nicht verarbeitbar
-                                                                         ▼
-                                                                     Queue paperless.ocr.dlq
+REST ──────── document.uploaded ──────▶ Exchange paperless.documents (topic) ──▶ Queue paperless.ocr ──────────────▶ OCR-Worker
+OCR-Worker ── document.ocr-completed ─▶ Exchange paperless.documents (topic) ──▶ Queue paperless.rest.ocr-completed ─▶ REST
+                                                                                  │ nicht verarbeitbar
+                                                                                  ▼
+                                                                  Queue paperless.ocr.dlq / paperless.rest.ocr-completed.dlq
 ```
+
+| Routing-Key | Sender | Empfänger (Queue) | Inhalt |
+|---|---|---|---|
+| `document.uploaded` | REST-Server nach dem Upload | OCR-Worker (`paperless.ocr`) | `documentId`, `ownerId`, `title`, `fileName`, `contentType`, `fileSize`, `storageKey`, `uploadedAt` |
+| `document.ocr-completed` | OCR-Worker nach der OCR | REST-Server (`paperless.rest.ocr-completed`) | `documentId`, `text`, `completedAt` |
 
 - **Publish/Subscribe:** Der REST-Server kennt nur den Exchange und den Routing-Key, nicht die Empfänger. Jeder Dienst hat seine eigene Queue, weitere Worker (z. B. GenAI) können später ohne Änderung am REST-Server angebunden werden.
 - **Competing Consumers:** Mehrere Instanzen des OCR-Workers teilen sich eine Queue, jede Message wird nur einmal verarbeitet (`docker compose up --scale ocr-worker=3`).
-- **Message:** JSON (`documentId`, `ownerId`, `title`, `fileName`, `contentType`, `fileSize`, `storageKey`, `uploadedAt`), damit der Worker die Datei später direkt aus MinIO laden kann.
+- **Messages:** JSON, damit die Anwendungen keine Java-Klassen voneinander brauchen. `document.uploaded` enthält den `storageKey`, damit der Worker die Datei direkt aus MinIO laden kann. Der Empfänger ignoriert den Typ-Header des Senders und liest das JSON in seine eigene Event-Klasse ein.
+- **Ergebnis zurück:** Der REST-Server speichert den Text aus `document.ocr-completed` im neuen Feld `content` am Dokument (in `DocumentDTO` enthalten, auf der Detailseite angezeigt). `content` ist `null`, solange die OCR läuft. Wurde das Dokument inzwischen gelöscht, wird der Text verworfen.
 - **Fehler:** Ist RabbitMQ beim Upload nicht erreichbar, wird der Upload zurückgerollt (Datei wird aus MinIO entfernt) und der Client bekommt `503`. Messages, die der Worker nicht verarbeiten kann, landen in der Dead Letter Queue `paperless.ocr.dlq` statt endlos neu zugestellt zu werden.
 - Exchange und Queues werden von REST-Server und Worker gleich deklariert, die Startreihenfolge ist egal. Die Namen sind in beiden `application.properties` unter `paperless.messaging.*` konfiguriert.
 
@@ -87,12 +97,14 @@ Der Worker lädt die Datei über den `storageKey` aus MinIO und liest den Text m
 - Konfiguration in `ocr-worker/src/main/resources/application.properties`: `ocr.tessdata-path`, `ocr.language` (`deu+eng`), `ocr.dpi`.
 - MinIO und Tesseract sind Service Agents hinter Interfaces (`FileStorage`, `OcrEngine`), der `OcrService` kennt nur diese.
 
-Ergebnis prüfen (Dokument über http://localhost hochladen):
+Ergebnis prüfen: Dokument über http://localhost hochladen, nach ein paar Sekunden zeigt die Detailseite den erkannten Text. In den Logs:
 ```bash
-docker compose logs -f ocr-worker
-# ... OCR for document 2 finished: 41 characters
+docker compose logs -f ocr-worker rest
+# ocr-worker | OCR for document 2 finished: 41 characters
+# ocr-worker | Published document.ocr-completed for document 2 to exchange paperless.documents
+# rest       | Stored OCR text of document 2 (41 characters)
 ```
-Der erkannte Text wird im nächsten Schritt in Elasticsearch indexiert und an den REST-Server zurückgeschickt.
+Die Indexierung in Elasticsearch folgt im nächsten Schritt.
 
 ## Fehlerbehandlung
 Jede Schicht hat ihre eigenen Exceptions, der `GlobalExceptionHandler` macht daraus `ProblemDetail`-Antworten. Interne Details werden nur geloggt, nie an den Client geschickt.
@@ -109,7 +121,7 @@ Im OCR-Worker wird eine Message abgelehnt und in die Dead Letter Queue verschobe
 
 - sie unvollständig ist (`InvalidMessageException`),
 - die Datei kein lesbares PDF oder Bild ist, z. B. kaputt oder WebP (`UnreadableDocumentException`),
-- MinIO oder Tesseract fehlschlagen (`FileStorageException` / `OcrException`, Unterklassen von `ServiceAgentException`).
+- MinIO, Tesseract oder RabbitMQ beim Zurückschicken fehlschlagen (`FileStorageException` / `OcrException` / `MessagePublishException`, Unterklassen von `ServiceAgentException`).
 
 ## Design-Entscheidungen
 
@@ -242,13 +254,13 @@ Jede Schicht wird für sich getestet, alles, was außerhalb der Schicht liegt, w
 |---|---|---|
 | Controller | `DocumentControllerTest`, `UserControllerTest`, `TagControllerTest` | `@WebMvcTest` startet nur die Web-Schicht, die Services sind `@MockitoBean`, die (generierten) Mapper echt. Geprüft werden Statuscodes, JSON, Validierung und Fehlerantworten. |
 | Services | `DocumentServiceTest`, `UserServiceTest`, `TagServiceTest` | Mockito (`@Mock` / `@InjectMocks`) für Repositories, `FileStorage` und `DocumentEventPublisher`. Geprüft werden Geschäftsregeln und Fehlerfälle, z. B. dass ein Upload bei einem RabbitMQ-Ausfall zurückgerollt wird. |
-| Service Agents | `MinioFileStorageTest`, `RabbitDocumentEventPublisherTest` | `MinioClient` bzw. `RabbitTemplate` werden gemockt. Geprüft wird, dass Fehler in `FileStorageException` / `MessagePublishException` übersetzt werden. |
+| Service Agents / Messaging | `MinioFileStorageTest`, `RabbitDocumentEventPublisherTest`, `OcrCompletedListenerTest` | `MinioClient` bzw. `RabbitTemplate` werden gemockt. Geprüft wird, dass Fehler in `FileStorageException` / `MessagePublishException` übersetzt werden. Der Listener speichert den OCR-Text über den gemockten `DocumentService`, ungültige Messages gehen in die Dead Letter Queue. |
 | Mapper | `DocumentMapperTest`, `UserMapperTest`, `TagMapperTest` | Generierte Mapper über `Mappers.getMapper(...)`, ohne Spring. |
 | Hilfsklassen | `PasswordHasherTest` | Direkt, ohne Mocks. |
-| Anwendung | `PaperlessApplicationTests` | `@SpringBootTest` mit H2 statt PostgreSQL: der Spring-Kontext startet mit allen Beans. |
-| OCR-Worker | `DocumentUploadedListenerTest`, `OcrServiceTest`, `TesseractOcrEngineTest`, `MinioFileStorageTest`, `OcrWorkerApplicationTests` | Listener mit gemocktem `OcrService` (ungültige Messages und Fehler gehen in die Dead Letter Queue). `OcrServiceTest` mockt MinIO und Tesseract und prüft mit echten PDFs/Bildern, dass jede PDF-Seite erkannt wird. `TesseractOcrEngineTest` mockt das native Tesseract, läuft also ohne Installation. Außerdem wird geprüft, dass die JSON-Message des REST-Servers korrekt gelesen wird. |
+| Anwendung | `PaperlessApplicationTests` | `@SpringBootTest` mit H2 statt PostgreSQL: der Spring-Kontext startet mit allen Beans (ohne RabbitMQ-Listener). Außerdem wird geprüft, dass die JSON-Message des OCR-Workers korrekt gelesen wird. |
+| OCR-Worker | `DocumentUploadedListenerTest`, `OcrServiceTest`, `TesseractOcrEngineTest`, `MinioFileStorageTest`, `RabbitOcrResultPublisherTest`, `OcrWorkerApplicationTests` | Listener mit gemocktem `OcrService` (ungültige Messages und Fehler gehen in die Dead Letter Queue). `OcrServiceTest` mockt MinIO und Tesseract und prüft mit echten PDFs/Bildern, dass jede PDF-Seite erkannt wird. `TesseractOcrEngineTest` mockt das native Tesseract, läuft also ohne Installation. Außerdem wird geprüft, dass die JSON-Message des REST-Servers korrekt gelesen wird. |
 
-**Coverage:** JaCoCo erstellt bei jedem `./mvnw test` einen Report unter `target/site/jacoco/index.html` (bzw. `ocr-worker/target/site/jacoco/index.html`). Stand: REST-Server 112 Tests, ca. 94 % Coverage; OCR-Worker 17 Tests, ca. 97 %.
+**Coverage:** JaCoCo erstellt bei jedem `./mvnw test` einen Report unter `target/site/jacoco/index.html` (bzw. `ocr-worker/target/site/jacoco/index.html`). Stand: REST-Server 120 Tests, ca. 93 % Coverage; OCR-Worker 20 Tests, ca. 97 %.
 
 Die CI führt alle Tests bei jedem Pull Request aus (siehe unten). End-to-End-Tests mit echten Diensten folgen als Integrationstest in Sprint 6.
 

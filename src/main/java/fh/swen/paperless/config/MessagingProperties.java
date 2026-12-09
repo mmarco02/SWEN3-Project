@@ -10,5 +10,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record MessagingProperties(String exchange,
                                   String documentUploadedRoutingKey,
                                   String ocrQueue,
-                                  String ocrDeadLetterQueue) {
+                                  String ocrDeadLetterQueue,
+                                  String ocrCompletedRoutingKey,
+                                  String ocrCompletedQueue,
+                                  String ocrCompletedDeadLetterQueue) {
 }

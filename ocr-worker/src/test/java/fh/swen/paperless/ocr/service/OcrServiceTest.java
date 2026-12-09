@@ -4,7 +4,9 @@ import fh.swen.paperless.ocr.config.OcrProperties;
 import fh.swen.paperless.ocr.domain.OcrJob;
 import fh.swen.paperless.ocr.engine.OcrEngine;
 import fh.swen.paperless.ocr.exception.FileStorageException;
+import fh.swen.paperless.ocr.exception.MessagePublishException;
 import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
+import fh.swen.paperless.ocr.messaging.OcrResultPublisher;
 import fh.swen.paperless.ocr.storage.FileStorage;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -24,6 +26,7 @@ import java.io.IOException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -38,12 +41,15 @@ class OcrServiceTest {
     @Mock
     private OcrEngine ocrEngine;
 
+    @Mock
+    private OcrResultPublisher resultPublisher;
+
     private OcrService ocrService;
 
     @BeforeEach
     void setUp() {
         // niedrige Auflösung, damit das Rendern im Test schnell ist
-        ocrService = new OcrService(fileStorage, ocrEngine, new OcrProperties("/tessdata", "deu+eng", 72));
+        ocrService = new OcrService(fileStorage, ocrEngine, resultPublisher, new OcrProperties("/tessdata", "deu+eng", 72));
     }
 
     private static OcrJob job(String fileName, String contentType) {
@@ -71,11 +77,12 @@ class OcrServiceTest {
         when(fileStorage.load("key-1")).thenReturn(pdfWithPages(2));
         when(ocrEngine.recognize(any(BufferedImage.class))).thenReturn("Seite eins", "Seite zwei");
 
-        String text = ocrService.process(job("mietvertrag.pdf", "application/pdf"));
+        ocrService.process(job("mietvertrag.pdf", "application/pdf"));
 
-        // Tesseract liest nur Bilder: jede PDF-Seite wird gerendert und einzeln erkannt
-        assertThat(text).isEqualTo("Seite eins\n\nSeite zwei");
+        // Tesseract liest nur Bilder: jede PDF-Seite wird gerendert und einzeln erkannt,
+        // der gesamte Text geht dann an den REST-Server
         verify(ocrEngine, times(2)).recognize(any(BufferedImage.class));
+        verify(resultPublisher).publishOcrCompleted(10L, "Seite eins\n\nSeite zwei");
         assertThat(output).contains("OCR job for document 10 (mietvertrag.pdf) started")
                 .contains("Document 10: 2 page(s) recognized")
                 .contains("OCR for document 10 finished: 22 characters");
@@ -86,7 +93,19 @@ class OcrServiceTest {
         when(fileStorage.load("key-1")).thenReturn(png());
         when(ocrEngine.recognize(any(BufferedImage.class))).thenReturn("Hello World");
 
-        assertThat(ocrService.process(job("scan.png", "image/png"))).isEqualTo("Hello World");
+        ocrService.process(job("scan.png", "image/png"));
+
+        verify(resultPublisher).publishOcrCompleted(10L, "Hello World");
+    }
+
+    @Test
+    void process_passesPublishErrorOn() throws IOException {
+        when(fileStorage.load("key-1")).thenReturn(png());
+        when(ocrEngine.recognize(any(BufferedImage.class))).thenReturn("Hello World");
+        MessagePublishException brokerDown = new MessagePublishException("Could not publish", new IOException("down"));
+        doThrow(brokerDown).when(resultPublisher).publishOcrCompleted(10L, "Hello World");
+
+        assertThatThrownBy(() -> ocrService.process(job("scan.png", "image/png"))).isSameAs(brokerDown);
     }
 
     @Test
@@ -96,7 +115,7 @@ class OcrServiceTest {
         assertThatThrownBy(() -> ocrService.process(job("kaputt.pdf", "application/pdf")))
                 .isInstanceOf(UnreadableDocumentException.class)
                 .hasMessageContaining("not a readable PDF");
-        verifyNoInteractions(ocrEngine);
+        verifyNoInteractions(ocrEngine, resultPublisher);
     }
 
     @Test

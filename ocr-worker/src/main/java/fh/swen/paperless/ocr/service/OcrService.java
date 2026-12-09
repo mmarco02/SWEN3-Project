@@ -4,6 +4,7 @@ import fh.swen.paperless.ocr.config.OcrProperties;
 import fh.swen.paperless.ocr.domain.OcrJob;
 import fh.swen.paperless.ocr.engine.OcrEngine;
 import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
+import fh.swen.paperless.ocr.messaging.OcrResultPublisher;
 import fh.swen.paperless.ocr.storage.FileStorage;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +24,7 @@ import java.util.List;
 /**
  * Runs the OCR for a document: loads the file from MinIO, turns it into images
  * (one per PDF page, or the uploaded image itself) and lets Tesseract read the text.
+ * The text is then published as "document.ocr-completed", the REST server stores it.
  */
 @Slf4j
 @Service
@@ -33,9 +35,10 @@ public class OcrService {
 
     private final FileStorage fileStorage;
     private final OcrEngine ocrEngine;
+    private final OcrResultPublisher resultPublisher;
     private final OcrProperties properties;
 
-    public String process(OcrJob job) {
+    public void process(OcrJob job) {
         log.info("OCR job for document {} ({}) started", job.documentId(), job.fileName());
         byte[] content = fileStorage.load(job.storageKey());
 
@@ -44,7 +47,7 @@ public class OcrService {
                 : recognizeImage(job, content);
 
         log.info("OCR for document {} finished: {} characters", job.documentId(), text.length());
-        return text;
+        resultPublisher.publishOcrCompleted(job.documentId(), text);
     }
 
     private String recognizePdf(OcrJob job, byte[] content) {

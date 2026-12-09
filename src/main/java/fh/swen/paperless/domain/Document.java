@@ -34,6 +34,10 @@ public class Document {
     @Column(unique = true)
     private String storageKey;
 
+    // text recognized by the OCR worker, null until OCR is done
+    @Column(columnDefinition = "TEXT")
+    private String content;
+
     @ManyToOne
     @JoinColumn(name = "owner_id", nullable = false)
     private User owner;
