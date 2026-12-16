@@ -2,6 +2,7 @@ package fh.swen.paperless.controller;
 
 import fh.swen.paperless.domain.Document;
 import fh.swen.paperless.domain.User;
+import fh.swen.paperless.exception.DocumentSearchException;
 import fh.swen.paperless.exception.FileStorageException;
 import fh.swen.paperless.exception.InvalidFileException;
 import fh.swen.paperless.exception.MessagePublishException;
@@ -79,12 +80,37 @@ class DocumentControllerTest {
     }
 
     @Test
-    void searchByTitle_returns200WithMatches() throws Exception {
-        when(documentService.searchByTitle("miet")).thenReturn(List.of(document(10L, "Mietvertrag")));
+    void search_returns200WithMatches() throws Exception {
+        when(documentService.search(1L, "hello")).thenReturn(List.of(document(10L, "HelloWorld")));
 
-        mockMvc.perform(get("/api/documents/search").param("title", "miet"))
+        mockMvc.perform(get("/api/documents/search").param("q", " hello ").param("ownerId", "1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].title").value("Mietvertrag"));
+                .andExpect(jsonPath("$[0].id").value(10))
+                .andExpect(jsonPath("$[0].title").value("HelloWorld"));
+    }
+
+    @Test
+    void search_returns400_whenQueryBlank() throws Exception {
+        mockMvc.perform(get("/api/documents/search").param("q", " ").param("ownerId", "1"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(documentService);
+    }
+
+    @Test
+    void search_returns400_whenOwnerMissing() throws Exception {
+        mockMvc.perform(get("/api/documents/search").param("q", "hello"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void search_returns503_whenSearchUnavailable() throws Exception {
+        when(documentService.search(1L, "hello"))
+                .thenThrow(new DocumentSearchException("Could not search documents", null));
+
+        mockMvc.perform(get("/api/documents/search").param("q", "hello").param("ownerId", "1"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value("Search is not available, please try again later"));
     }
 
     @Test

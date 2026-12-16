@@ -75,7 +75,7 @@ class UserControllerTest {
     }
 
     @Test
-    void getDocuments_withoutTitle_returnsAllDocumentsOfUser() throws Exception {
+    void getDocuments_returnsAllDocumentsOfUser() throws Exception {
         Document document = Document.builder().id(10L).title("Mietvertrag").owner(user).build();
         when(documentService.fetchByOwner(1L)).thenReturn(List.of(document));
 
@@ -83,19 +83,6 @@ class UserControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].title").value("Mietvertrag"));
 
-        verify(documentService, never()).searchByOwnerAndTitle(anyLong(), anyString());
-    }
-
-    @Test
-    void getDocuments_withTitle_searchesDocumentsOfUser() throws Exception {
-        Document document = Document.builder().id(10L).title("Mietvertrag").owner(user).build();
-        when(documentService.searchByOwnerAndTitle(1L, "miet")).thenReturn(List.of(document));
-
-        mockMvc.perform(get("/api/users/1/documents").param("title", "miet"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].title").value("Mietvertrag"));
-
-        verify(documentService, never()).fetchByOwner(anyLong());
     }
 
     @Test

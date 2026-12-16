@@ -8,6 +8,7 @@ import fh.swen.paperless.mapper.DocumentMapper;
 import fh.swen.paperless.service.DocumentFile;
 import fh.swen.paperless.service.DocumentService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ContentDisposition;
@@ -47,9 +48,10 @@ class DocumentController {
         return ResponseEntity.ok(documentMapper.mapToTarget(documentService.fetchById(id)));
     }
 
+    // full-text and fuzzy search in title and OCR text, only in the documents of the given owner
     @GetMapping("/search")
-    public ResponseEntity<List<DocumentDTO>> searchByTitle(@RequestParam String title) {
-        return ResponseEntity.ok(documentMapper.mapToTarget(documentService.searchByTitle(title)));
+    public ResponseEntity<List<DocumentDTO>> search(@RequestParam @NotBlank String q, @RequestParam Long ownerId) {
+        return ResponseEntity.ok(documentMapper.mapToTarget(documentService.search(ownerId, q.strip())));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
