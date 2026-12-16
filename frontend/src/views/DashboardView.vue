@@ -94,7 +94,7 @@ onMounted(load)
     <FormField v-model="search" label="Search in title and text" type="search" />
     <DocumentTable
       :documents="documents"
-      :empty-text="search.trim() ? 'No matching documents' : 'No documents'"
+      :empty-text="search.trim() ? 'No matching documents. New documents can be found once their text has been recognized.' : 'No documents'"
       deletable
       @delete="toDelete = $event"
     />
