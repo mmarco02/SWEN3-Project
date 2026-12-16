@@ -33,7 +33,7 @@ public class DocumentUploadedListener {
             log.error("Rejected message for document {}: {}", event.documentId(), e.getMessage());
             throw new AmqpRejectAndDontRequeueException(e.getMessage(), e);
         } catch (ServiceAgentException e) {
-            // MinIO or Tesseract failed, the agent already logged the details
+            // MinIO, Tesseract, Elasticsearch or RabbitMQ failed, the agent already logged the details
             log.error("Could not process document {}: {}", event.documentId(), e.getMessage());
             throw new AmqpRejectAndDontRequeueException(e.getMessage(), e);
         }

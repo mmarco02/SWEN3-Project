@@ -5,6 +5,7 @@ import fh.swen.paperless.ocr.domain.OcrJob;
 import fh.swen.paperless.ocr.engine.OcrEngine;
 import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
 import fh.swen.paperless.ocr.messaging.OcrResultPublisher;
+import fh.swen.paperless.ocr.search.SearchIndex;
 import fh.swen.paperless.ocr.storage.FileStorage;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,7 +25,9 @@ import java.util.List;
 /**
  * Runs the OCR for a document: loads the file from MinIO, turns it into images
  * (one per PDF page, or the uploaded image itself) and lets Tesseract read the text.
- * The text is then published as "document.ocr-completed", the REST server stores it.
+ * The text is written to the search index and then published as "document.ocr-completed",
+ * the REST server stores it. Indexing comes first: if Elasticsearch is down, nothing is published
+ * and the message goes to the dead letter queue, from where it can be processed again later.
  */
 @Slf4j
 @Service
@@ -35,6 +38,7 @@ public class OcrService {
 
     private final FileStorage fileStorage;
     private final OcrEngine ocrEngine;
+    private final SearchIndex searchIndex;
     private final OcrResultPublisher resultPublisher;
     private final OcrProperties properties;
 
@@ -47,6 +51,7 @@ public class OcrService {
                 : recognizeImage(job, content);
 
         log.info("OCR for document {} finished: {} characters", job.documentId(), text.length());
+        searchIndex.index(job, text);
         resultPublisher.publishOcrCompleted(job.documentId(), text);
     }
 

@@ -5,14 +5,17 @@ import fh.swen.paperless.ocr.domain.OcrJob;
 import fh.swen.paperless.ocr.engine.OcrEngine;
 import fh.swen.paperless.ocr.exception.FileStorageException;
 import fh.swen.paperless.ocr.exception.MessagePublishException;
+import fh.swen.paperless.ocr.exception.SearchIndexException;
 import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
 import fh.swen.paperless.ocr.messaging.OcrResultPublisher;
+import fh.swen.paperless.ocr.search.SearchIndex;
 import fh.swen.paperless.ocr.storage.FileStorage;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -27,6 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -42,6 +47,9 @@ class OcrServiceTest {
     private OcrEngine ocrEngine;
 
     @Mock
+    private SearchIndex searchIndex;
+
+    @Mock
     private OcrResultPublisher resultPublisher;
 
     private OcrService ocrService;
@@ -49,7 +57,7 @@ class OcrServiceTest {
     @BeforeEach
     void setUp() {
         // niedrige Auflösung, damit das Rendern im Test schnell ist
-        ocrService = new OcrService(fileStorage, ocrEngine, resultPublisher, new OcrProperties("/tessdata", "deu+eng", 72));
+        ocrService = new OcrService(fileStorage, ocrEngine, searchIndex, resultPublisher, new OcrProperties("/tessdata", "deu+eng", 72));
     }
 
     private static OcrJob job(String fileName, String contentType) {
@@ -95,7 +103,22 @@ class OcrServiceTest {
 
         ocrService.process(job("scan.png", "image/png"));
 
-        verify(resultPublisher).publishOcrCompleted(10L, "Hello World");
+        // erst in den Suchindex schreiben, dann erst dem REST-Server melden
+        InOrder order = inOrder(searchIndex, resultPublisher);
+        order.verify(searchIndex).index(job("scan.png", "image/png"), "Hello World");
+        order.verify(resultPublisher).publishOcrCompleted(10L, "Hello World");
+    }
+
+    @Test
+    void process_publishesNothing_whenIndexingFails() throws IOException {
+        when(fileStorage.load("key-1")).thenReturn(png());
+        when(ocrEngine.recognize(any(BufferedImage.class))).thenReturn("Hello World");
+        SearchIndexException elasticDown = new SearchIndexException("Could not index document 10", new IOException("down"));
+        doThrow(elasticDown).when(searchIndex).index(job("scan.png", "image/png"), "Hello World");
+
+        // Nachricht landet über den Listener in der Dead Letter Queue und kann später erneut verarbeitet werden
+        assertThatThrownBy(() -> ocrService.process(job("scan.png", "image/png"))).isSameAs(elasticDown);
+        verify(resultPublisher, never()).publishOcrCompleted(any(), any());
     }
 
     @Test
