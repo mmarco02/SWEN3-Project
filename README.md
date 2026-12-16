@@ -9,10 +9,10 @@ Geplanter Funktionsumfang:
 - Jeder User kann im Frontend seine Dokumente ansehen und verwalten
 
 ## Architektur / Technologien
-**Backend:** Java 25, Spring Boot 4, Spring Data JPA, PostgreSQL, MapStruct (Mapping Entity ↔ DTO), MinIO (Datei-Speicher), RabbitMQ (Spring AMQP)
-**OCR-Worker:** eigene Spring-Boot-Anwendung in `/ocr-worker`, bekommt die hochgeladenen Dokumente über RabbitMQ, lädt sie aus MinIO und liest den Text mit Tesseract (Tess4J) aus
+**Backend:** Java 25, Spring Boot 4, Spring Data JPA, PostgreSQL, MapStruct (Mapping Entity ↔ DTO), MinIO (Datei-Speicher), RabbitMQ (Spring AMQP), Elasticsearch (Spring Data Elasticsearch, Volltextsuche)
+**OCR-Worker:** eigene Spring-Boot-Anwendung in `/ocr-worker`, bekommt die hochgeladenen Dokumente über RabbitMQ, lädt sie aus MinIO, liest den Text mit Tesseract (Tess4J) aus und schreibt ihn in Elasticsearch
 **Frontend:** Vue.js + nginx
-**Geplant:** Elasticsearch, Google Gemini
+**Geplant:** Google Gemini
 
 ### Komponenten
 Alle Dienste laufen als eigene Container in `docker-compose.yaml`:
@@ -27,7 +27,7 @@ flowchart LR
         minio[("minio<br/>:9000 / Konsole :9090")]
         rabbitmq{{"rabbitmq<br/>:5672 / UI :15672"}}
         ocr["ocr-worker<br/>Spring Boot"]
-        es[("elasticsearch<br/>:9200<br/>noch ungenutzt")]
+        es[("elasticsearch<br/>:9200")]
     end
     browser -- HTTP --> frontend
     frontend -- "/api (Proxy)" --> rest
@@ -38,7 +38,8 @@ flowchart LR
     ocr -- "Datei laden" --> minio
     ocr -- document.ocr-completed --> rabbitmq
     rabbitmq -- "Queue paperless.rest.ocr-completed" --> rest
-    style es stroke-dasharray: 5 5
+    ocr -- "Text indexieren" --> es
+    rest -- "Suche" --> es
 ```
 
 ### Schichten im REST-Server
@@ -50,20 +51,23 @@ flowchart TB
     repo["<b>Repositories</b> (Data Access Layer)<br/>Spring Data JPA"]
     storage["<b>FileStorage</b><br/>MinioFileStorage"]
     publisher["<b>DocumentEventPublisher</b><br/>RabbitDocumentEventPublisher"]
+    search["<b>DocumentSearch</b><br/>ElasticsearchDocumentSearch"]
     controller --> mapper
     controller --> service
     service --> repo
     service --> storage
     service --> publisher
+    service --> search
     repo --> db[(PostgreSQL)]
     storage --> minioStore[(MinIO)]
     publisher --> mq{{RabbitMQ}}
+    search --> esStore[(Elasticsearch)]
 ```
 
 - **Controller** nehmen DTOs entgegen, validieren sie (`@Valid`) und geben DTOs zurück. Entities verlassen den REST-Server nie.
 - **Services** enthalten die Geschäftslogik und arbeiten mit Entities.
 - **Repositories** kapseln den Datenbankzugriff (Repository Pattern mit Spring Data JPA).
-- **Service Agents** (`FileStorage`, `DocumentEventPublisher`) kapseln die externen Systeme. Die Services kennen nur die Interfaces, die Implementierungen für MinIO und RabbitMQ werden per Dependency Injection eingesetzt.
+- **Service Agents** (`FileStorage`, `DocumentEventPublisher`, `DocumentSearch`) kapseln die externen Systeme. Die Services kennen nur die Interfaces, die Implementierungen für MinIO, RabbitMQ und Elasticsearch werden per Dependency Injection eingesetzt.
 
 ## Messaging (RabbitMQ)
 Nach einem erfolgreichen Upload schickt der REST-Server ein Event an RabbitMQ, der OCR-Worker verarbeitet es asynchron und schickt den erkannten Text zurück:
@@ -95,16 +99,31 @@ Der Worker lädt die Datei über den `storageKey` aus MinIO und liest den Text m
 - Tesseract liest nur Bilder. PDFs werden deshalb mit **PDFBox** (kommt mit Tess4J) Seite für Seite als Graustufenbild gerendert (300 dpi) und einzeln erkannt. Bilder (PNG, JPEG, GIF) gehen direkt an Tesseract.
 - Tesseract selbst und die Sprachdaten (Deutsch + Englisch) werden im `ocr-worker/Dockerfile` per `apt` installiert. Lokal ohne Tesseract laufen die Unit-Tests trotzdem, nur die echte OCR schlägt dann mit einer `OcrException` fehl.
 - Konfiguration in `ocr-worker/src/main/resources/application.properties`: `ocr.tessdata-path`, `ocr.language` (`deu+eng`), `ocr.dpi`.
-- MinIO und Tesseract sind Service Agents hinter Interfaces (`FileStorage`, `OcrEngine`), der `OcrService` kennt nur diese.
+- MinIO, Tesseract und Elasticsearch sind Service Agents hinter Interfaces (`FileStorage`, `OcrEngine`, `SearchIndex`), der `OcrService` kennt nur diese.
 
 Ergebnis prüfen: Dokument über http://localhost hochladen, nach ein paar Sekunden zeigt die Detailseite den erkannten Text. In den Logs:
 ```bash
 docker compose logs -f ocr-worker rest
 # ocr-worker | OCR for document 2 finished: 41 characters
+# ocr-worker | Indexed document 2 (41 characters) for full-text search
 # ocr-worker | Published document.ocr-completed for document 2 to exchange paperless.documents
 # rest       | Stored OCR text of document 2 (41 characters)
 ```
-Die Indexierung in Elasticsearch folgt im nächsten Schritt.
+
+### Volltextsuche (Elasticsearch)
+Nach der OCR schreibt der Worker `{id, ownerId, title, content}` in den Elasticsearch-Index `documents`. Die ID ist die Dokument-ID aus PostgreSQL, ein erneut verarbeitetes Dokument überschreibt also seinen Eintrag. Der Index wird beim ersten Dokument mit Mapping angelegt.
+
+Gesucht wird über `GET /api/documents/search?q=…&ownerId=…` (im Frontend: Suchfeld im Dashboard):
+
+- `multi_match` über `title` (doppelt gewichtet) und `content` mit `fuzziness: AUTO`, d. h. je nach Wortlänge sind 1–2 Tippfehler erlaubt (`Helo` findet `Hello`).
+- Filter auf `ownerId`, jeder User findet nur seine eigenen Dokumente.
+- Elasticsearch liefert nur die IDs (max. 50, beste Treffer zuerst), die Dokumente lädt der REST-Server aus PostgreSQL. Gelöschte Dokumente oder Dokumente mit neuem Besitzer fallen dadurch heraus, auch wenn der Index noch den alten Stand hat.
+- Gibt es den Index noch nicht (noch kein Dokument verarbeitet), ist das Ergebnis leer. Ist Elasticsearch nicht erreichbar, kommt `503`.
+- Ein Dokument ist erst nach der OCR auffindbar, also ein paar Sekunden nach dem Upload.
+
+```bash
+curl "localhost:8080/api/documents/search?q=Hello&ownerId=1"
+```
 
 ## Fehlerbehandlung
 Jede Schicht hat ihre eigenen Exceptions, der `GlobalExceptionHandler` macht daraus `ProblemDetail`-Antworten. Interne Details werden nur geloggt, nie an den Client geschickt.
@@ -113,7 +132,7 @@ Jede Schicht hat ihre eigenen Exceptions, der `GlobalExceptionHandler` macht dar
 |---|---|---|
 | Controller (Validierung der DTOs) | `MethodArgumentNotValidException`, Feldfehler in `detail` und `errors` | 400 |
 | Business-Layer (Services) | Unterklassen von `ServiceException` (`NotFoundException`, `UsernameTakenException`, `TagNameTakenException`, `InvalidCredentialsException`, `InvalidFileException`) | 404 / 409 / 401 / 400 |
-| Service Agents (MinIO, RabbitMQ) | Unterklassen von `ServiceAgentException` (`FileStorageException`, `MessagePublishException`) | 503 |
+| Service Agents (MinIO, RabbitMQ, Elasticsearch) | Unterklassen von `ServiceAgentException` (`FileStorageException`, `MessagePublishException`, `DocumentSearchException`) | 503 |
 | Data Access Layer | `DataAccessException` von Spring Data | 500 |
 | sonstige Fehler | `Exception` | 500 |
 
@@ -121,7 +140,7 @@ Im OCR-Worker wird eine Message abgelehnt und in die Dead Letter Queue verschobe
 
 - sie unvollständig ist (`InvalidMessageException`),
 - die Datei kein lesbares PDF oder Bild ist, z. B. kaputt oder WebP (`UnreadableDocumentException`),
-- MinIO, Tesseract oder RabbitMQ beim Zurückschicken fehlschlagen (`FileStorageException` / `OcrException` / `MessagePublishException`, Unterklassen von `ServiceAgentException`).
+- MinIO, Tesseract, Elasticsearch oder RabbitMQ beim Zurückschicken fehlschlagen (`FileStorageException` / `OcrException` / `SearchIndexException` / `MessagePublishException`, Unterklassen von `ServiceAgentException`). Der Text wird erst indexiert und dann zurückgeschickt: Ist Elasticsearch nicht erreichbar, wird nichts veröffentlicht und die Message kann später aus der Dead Letter Queue erneut verarbeitet werden.
 
 ## Design-Entscheidungen
 
@@ -137,7 +156,9 @@ Im OCR-Worker wird eine Message abgelehnt und in die Dead Letter Queue verschobe
 | Dead Letter Queue | Eine Message, die nie verarbeitet werden kann, wird nicht endlos neu zugestellt und blockiert die Queue nicht. Sie bleibt zur Analyse erhalten. |
 | Messages als JSON | Der Worker ist eine eigene Anwendung und braucht keine Klassen aus dem REST-Server. |
 | Exceptions pro Schicht + `GlobalExceptionHandler` | Einheitliche `ProblemDetail`-Antworten mit passendem Statuscode. Technische Details landen nur im Log, nicht beim Client. |
-| Abhängigkeiten werden erst bei Bedarf kontaktiert | Der MinIO-Bucket wird beim ersten Upload angelegt, die Verbindung zu RabbitMQ beim ersten Senden. Der REST-Server startet also auch, wenn diese Dienste noch nicht bereit sind. |
+| Abhängigkeiten werden erst bei Bedarf kontaktiert | Der MinIO-Bucket wird beim ersten Upload angelegt, der Elasticsearch-Index beim ersten indexierten Dokument, die Verbindung zu RabbitMQ beim ersten Senden. REST-Server und Worker starten also auch, wenn diese Dienste noch nicht bereit sind. |
+| Suche liefert nur IDs, Dokumente kommen aus PostgreSQL | Gelöschte Dokumente fallen automatisch aus dem Ergebnis, auch wenn sie noch im Index stehen. Titel, Besitzer und Tags sind immer aktuell, das Ergebnis ist dasselbe `DocumentDTO` wie überall. |
+| Indexierung im OCR-Worker | Der Worker hat den Text als Erster. Der REST-Server liest nur aus dem Index, schreibt aber nicht hinein. |
 | Passwörter mit BCrypt | Es wird nur der Hash gespeichert. Beim Login gibt es dieselbe Fehlermeldung für unbekannte User und falsche Passwörter, damit man keine Usernamen ausprobieren kann. |
 | Zusätzlicher Use Case: Tags | Eigene Entity `Tag` mit m:n-Beziehung zu `Document`. Beim Löschen eines Tags wird er zuerst von allen Dokumenten entfernt. |
 | Login ohne Token (bewusste Vereinfachung) | Der Login prüft Username und Passwort und liefert den User zurück, das Frontend merkt sich ihn im `localStorage`. Die API selbst ist dadurch nicht abgesichert, eine Authentifizierung mit Token wäre der nächste Schritt. |
@@ -198,7 +219,7 @@ Die API läuft auf `http://localhost:8080`.
 - `GET /api/users` – alle User
 - `GET /api/users/{id}` – User per ID
 - `GET /api/users/username/{username}` – User per Username
-- `GET /api/users/{id}/documents?title=` – alle Dokumente eines Users, `title` optional als Filter
+- `GET /api/users/{id}/documents` – alle Dokumente eines Users
 - `POST /api/users/register` – neuen User registrieren
 - `POST /api/users/login` – Login mit Username und Passwort
 - `DELETE /api/users/{id}` – User und seine Dokumente löschen
@@ -206,7 +227,7 @@ Die API läuft auf `http://localhost:8080`.
 ## Dokumente (`/api/documents`)
 - `GET /api/documents` – alle Dokumente
 - `GET /api/documents/{id}` – Dokument per ID
-- `GET /api/documents/search?title=` – Dokumente nach Titel suchen
+- `GET /api/documents/search?q=&ownerId=` – Volltext- und Fuzzy-Suche in Titel und OCR-Text der Dokumente eines Users (Elasticsearch), beste Treffer zuerst
 - `POST /api/documents` – Dokument hochladen (`multipart/form-data` mit `title`, `ownerId` und `file`; PDF, PNG, JPEG, GIF oder WebP, max. 20 MB)
 - `GET /api/documents/{id}/file` – hochgeladene Datei abrufen
 - `PUT /api/documents/{id}` – Titel/Owner bearbeiten (JSON)
