@@ -43,6 +43,7 @@ public class DocumentUploadedListener {
         if (event.documentId() == null || event.storageKey() == null || event.storageKey().isBlank()) {
             throw new InvalidMessageException("documentId and storageKey are required");
         }
-        return new OcrJob(event.documentId(), event.storageKey(), event.fileName(), event.contentType());
+        return new OcrJob(event.documentId(), event.ownerId(), event.title(), event.storageKey(),
+                event.fileName(), event.contentType());
     }
 }

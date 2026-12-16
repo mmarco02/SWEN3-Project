@@ -53,7 +53,7 @@ class OcrServiceTest {
     }
 
     private static OcrJob job(String fileName, String contentType) {
-        return new OcrJob(10L, "key-1", fileName, contentType);
+        return new OcrJob(10L, 1L, "Mietvertrag", "key-1", fileName, contentType);
     }
 
     private static byte[] pdfWithPages(int pages) throws IOException {
