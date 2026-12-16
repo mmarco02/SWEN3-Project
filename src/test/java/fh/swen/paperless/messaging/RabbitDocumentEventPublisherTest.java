@@ -33,7 +33,8 @@ class RabbitDocumentEventPublisherTest {
     private RabbitDocumentEventPublisher publisher;
 
     private final MessagingProperties properties = new MessagingProperties(
-            "paperless.documents", "document.uploaded", "paperless.ocr", "paperless.ocr.dlq");
+            "paperless.documents", "document.uploaded", "paperless.ocr", "paperless.ocr.dlq",
+            "document.ocr-completed", "paperless.rest.ocr-completed", "paperless.rest.ocr-completed.dlq");
 
     private final LocalDateTime uploadedAt = LocalDateTime.of(2026, 11, 25, 10, 30);
 

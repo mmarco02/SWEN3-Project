@@ -9,12 +9,14 @@ export const usersApi = {
   register: (username, password) => post('/users/register', { username, password }),
   login: (username, password) => post('/users/login', { username, password }),
   getById: (id) => get(`/users/${id}`),
-  documents: (id, title) => get(`/users/${id}/documents${query({ title })}`),
+  documents: (id) => get(`/users/${id}/documents`),
   delete: (id) => del(`/users/${id}`),
 }
 
 export const documentsApi = {
   getById: (id) => get(`/documents/${id}`),
+  // full-text search (title and OCR text) in the documents of the owner
+  search: (q, ownerId) => get(`/documents/search${query({ q, ownerId })}`),
   create: (title, ownerId, file) => {
     const form = new FormData()
     form.append('title', title)

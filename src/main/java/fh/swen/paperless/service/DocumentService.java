@@ -7,6 +7,7 @@ import fh.swen.paperless.exception.InvalidFileException;
 import fh.swen.paperless.exception.NotFoundException;
 import fh.swen.paperless.messaging.DocumentEventPublisher;
 import fh.swen.paperless.persistence.DocumentRepository;
+import fh.swen.paperless.search.DocumentSearch;
 import fh.swen.paperless.storage.FileStorage;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,8 +18,11 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -34,6 +38,7 @@ public class DocumentService {
     private final TagService tagService;
     private final FileStorage fileStorage;
     private final DocumentEventPublisher eventPublisher;
+    private final DocumentSearch documentSearch;
 
     public List<Document> fetchAll() {
         return documentRepository.findAll();
@@ -49,13 +54,24 @@ public class DocumentService {
         return documentRepository.findAllByOwnerId(ownerId);
     }
 
-    public List<Document> searchByTitle(String title) {
-        return documentRepository.findAllByTitleContainingIgnoreCase(title);
-    }
-
-    public List<Document> searchByOwnerAndTitle(Long ownerId, String title) {
+    /**
+     * Full-text search in title and OCR text. Elasticsearch only delivers the ids, the documents are loaded
+     * from the database: deleted documents drop out even if they are still in the index, and title, owner
+     * and tags are always current. The order of the search hits (best match first) is kept.
+     */
+    public List<Document> search(Long ownerId, String query) {
         userService.fetchById(ownerId);
-        return documentRepository.findAllByOwnerIdAndTitleContainingIgnoreCase(ownerId, title);
+        List<Long> ids = documentSearch.search(ownerId, query);
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Document> documents = documentRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(Document::getId, Function.identity()));
+        return ids.stream()
+                .map(documents::get)
+                // owner check against the database, the index still has the old owner after a change
+                .filter(document -> document != null && document.getOwner().getId().equals(ownerId))
+                .toList();
     }
 
     @Transactional
@@ -128,6 +144,16 @@ public class DocumentService {
         }
         Document saved = documentRepository.saveAndFlush(document);
         log.info("Updated document {} (owner {})", id, ownerId);
+        return saved;
+    }
+
+    // called when the OCR worker reports the recognized text
+    @Transactional
+    public Document saveContent(Long id, String content) {
+        Document document = fetchById(id);
+        document.setContent(content);
+        Document saved = documentRepository.saveAndFlush(document);
+        log.info("Stored OCR text of document {} ({} characters)", id, content.length());
         return saved;
     }
 

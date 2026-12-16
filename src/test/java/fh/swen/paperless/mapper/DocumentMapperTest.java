@@ -34,6 +34,7 @@ class DocumentMapperTest {
                 .contentType("application/pdf")
                 .fileSize(1234L)
                 .storageKey("key-1")
+                .content("Hello World")
                 .owner(owner)
                 .createdAt(created)
                 .updatedAt(updated)
@@ -41,6 +42,7 @@ class DocumentMapperTest {
 
         DocumentDTO dto = mapper.mapToTarget(document);
 
+        assertThat(dto.getContent()).isEqualTo("Hello World");
         assertThat(dto.getId()).isEqualTo(10L);
         assertThat(dto.getTitle()).isEqualTo("Mietvertrag");
         assertThat(dto.getFileName()).isEqualTo("mietvertrag.pdf");

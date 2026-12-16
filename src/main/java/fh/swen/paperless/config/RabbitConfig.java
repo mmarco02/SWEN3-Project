@@ -13,12 +13,13 @@ import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * RabbitMQ topology: REST publishes document events to a topic exchange, every consumer
- * (currently only the OCR worker) has its own queue bound to it. Messages the worker cannot
- * process are moved to a dead letter queue instead of being redelivered forever.
+ * RabbitMQ topology: all events go through one topic exchange, every receiver has its own queue
+ * bound to it: the OCR worker gets "document.uploaded", this application gets "document.ocr-completed".
+ * Messages a receiver cannot process are moved to its dead letter queue instead of being redelivered forever.
  * <p>
  * Declared here and in the OCR worker, so it exists no matter which application starts first.
- * Nothing connects at startup, the declarations are sent with the first message.
+ * The declarations are sent as soon as the listener connects; if RabbitMQ is down, the app starts anyway
+ * and the listener keeps retrying in the background.
  */
 @Configuration
 @EnableConfigurationProperties(MessagingProperties.class)
@@ -47,9 +48,33 @@ public class RabbitConfig {
         return BindingBuilder.bind(ocrQueue).to(documentExchange).with(properties.documentUploadedRoutingKey());
     }
 
-    // messages are sent as JSON, so the workers don't depend on Java classes of this application
+    // results from the OCR worker; this application declares its own queue, like every receiver
+    @Bean
+    public Queue ocrCompletedQueue(MessagingProperties properties) {
+        return QueueBuilder.durable(properties.ocrCompletedQueue())
+                .deadLetterExchange("")
+                .deadLetterRoutingKey(properties.ocrCompletedDeadLetterQueue())
+                .build();
+    }
+
+    @Bean
+    public Queue ocrCompletedDeadLetterQueue(MessagingProperties properties) {
+        return QueueBuilder.durable(properties.ocrCompletedDeadLetterQueue()).build();
+    }
+
+    @Bean
+    public Binding ocrCompletedQueueBinding(Queue ocrCompletedQueue, TopicExchange documentExchange,
+                                            MessagingProperties properties) {
+        return BindingBuilder.bind(ocrCompletedQueue).to(documentExchange).with(properties.ocrCompletedRoutingKey());
+    }
+
+    // messages are sent as JSON, so the workers don't depend on Java classes of this application;
+    // incoming messages carry the worker's class name in the type header, it is ignored and the JSON
+    // is converted into the parameter type of the listener method instead
     @Bean
     public MessageConverter jsonMessageConverter(JsonMapper jsonMapper) {
-        return new JacksonJsonMessageConverter(jsonMapper);
+        JacksonJsonMessageConverter converter = new JacksonJsonMessageConverter(jsonMapper);
+        converter.setAlwaysConvertToInferredType(true);
+        return converter;
     }
 }

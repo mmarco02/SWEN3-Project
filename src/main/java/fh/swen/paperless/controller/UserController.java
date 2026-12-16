@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestMapping;
 
@@ -49,12 +48,8 @@ class UserController {
     }
 
     @GetMapping("/{id}/documents")
-    public ResponseEntity<List<DocumentDTO>> getDocuments(@PathVariable Long id,
-                                                         @RequestParam(required = false) String title) {
-        var documents = title == null
-                ? documentService.fetchByOwner(id)
-                : documentService.searchByOwnerAndTitle(id, title);
-        return ResponseEntity.ok(documentMapper.mapToTarget(documents));
+    public ResponseEntity<List<DocumentDTO>> getDocuments(@PathVariable Long id) {
+        return ResponseEntity.ok(documentMapper.mapToTarget(documentService.fetchByOwner(id)));
     }
 
     @PostMapping("/register")

@@ -2,6 +2,8 @@ package fh.swen.paperless.ocr.messaging;
 
 import fh.swen.paperless.ocr.domain.OcrJob;
 import fh.swen.paperless.ocr.exception.InvalidMessageException;
+import fh.swen.paperless.ocr.exception.ServiceAgentException;
+import fh.swen.paperless.ocr.exception.UnreadableDocumentException;
 import fh.swen.paperless.ocr.service.OcrService;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,8 +29,12 @@ public class DocumentUploadedListener {
                 event.ownerId(), event.storageKey());
         try {
             ocrService.process(toJob(event));
-        } catch (InvalidMessageException e) {
+        } catch (InvalidMessageException | UnreadableDocumentException e) {
             log.error("Rejected message for document {}: {}", event.documentId(), e.getMessage());
+            throw new AmqpRejectAndDontRequeueException(e.getMessage(), e);
+        } catch (ServiceAgentException e) {
+            // MinIO, Tesseract, Elasticsearch or RabbitMQ failed, the agent already logged the details
+            log.error("Could not process document {}: {}", event.documentId(), e.getMessage());
             throw new AmqpRejectAndDontRequeueException(e.getMessage(), e);
         }
     }
@@ -37,6 +43,7 @@ public class DocumentUploadedListener {
         if (event.documentId() == null || event.storageKey() == null || event.storageKey().isBlank()) {
             throw new InvalidMessageException("documentId and storageKey are required");
         }
-        return new OcrJob(event.documentId(), event.storageKey(), event.fileName(), event.contentType());
+        return new OcrJob(event.documentId(), event.ownerId(), event.title(), event.storageKey(),
+                event.fileName(), event.contentType());
     }
 }
