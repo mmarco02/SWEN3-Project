@@ -31,8 +31,9 @@ public class ElasticsearchSearchIndex implements SearchIndex {
         }
     }
 
-    // created lazily with the mapping of IndexedDocument, so the worker also starts while Elasticsearch is down
-    private void ensureIndex() {
+    // created lazily with the mapping of IndexedDocument, so the worker also starts while Elasticsearch is down.
+    // synchronized: the listener runs with several threads, only one of them may create the index
+    private synchronized void ensureIndex() {
         if (indexReady) {
             return;
         }

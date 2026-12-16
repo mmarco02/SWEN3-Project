@@ -12,6 +12,12 @@ import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.IndexOperations;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -50,6 +56,26 @@ class ElasticsearchSearchIndexTest {
         verify(indexOperations).createWithMapping();
         verify(operations, times(1)).indexOps(IndexedDocument.class);
         verify(operations, times(2)).save(new IndexedDocument(10L, 1L, "Mietvertrag", "Hello World"));
+    }
+
+    @Test
+    void index_createsIndexOnlyOnce_whenCalledInParallel() throws Exception {
+        when(indexOperations.exists()).thenReturn(false);
+        when(indexOperations.getIndexCoordinates()).thenReturn(IndexCoordinates.of("documents"));
+
+        // der Listener läuft mit mehreren Threads: die ersten zwei Dokumente dürfen den Index nicht beide anlegen
+        try (ExecutorService threads = Executors.newFixedThreadPool(4)) {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                calls.add(threads.submit(() -> searchIndex.index(JOB, "Hello World")));
+            }
+            for (Future<?> call : calls) {
+                call.get();
+            }
+        }
+
+        verify(indexOperations).createWithMapping();
+        verify(operations, times(4)).save(new IndexedDocument(10L, 1L, "Mietvertrag", "Hello World"));
     }
 
     @Test

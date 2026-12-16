@@ -96,7 +96,8 @@ OCR-Worker ── document.ocr-completed ─▶ Exchange paperless.documents (to
 Der Worker lädt die Datei über den `storageKey` aus MinIO und liest den Text mit [Tesseract](https://github.com/tesseract-ocr/tesseract) aus:
 
 - **Tess4J** (`net.sourceforge.tess4j:tess4j`) ist der Java-Wrapper für die native Tesseract-Bibliothek. Einen offiziellen Spring-Boot-Starter gibt es nicht, Tess4J wird als normale Dependency eingebunden.
-- Tesseract liest nur Bilder. PDFs werden deshalb mit **PDFBox** (kommt mit Tess4J) Seite für Seite als Graustufenbild gerendert (300 dpi) und einzeln erkannt. Bilder (PNG, JPEG, GIF) gehen direkt an Tesseract.
+- Tesseract liest nur Bilder. PDFs werden deshalb mit **PDFBox** (kommt mit Tess4J) Seite für Seite als Graustufenbild gerendert (200 dpi, reicht für gedruckten Text und ist deutlich schneller als 300) und einzeln erkannt. Bilder (PNG, JPEG, GIF) gehen direkt an Tesseract.
+- **Parallel:** Der Worker verarbeitet zwei Dokumente gleichzeitig (`spring.rabbitmq.listener.simple.concurrency=2`). Ein Tess4J-`Tesseract`-Objekt ist nicht thread-safe, deshalb bekommt jeder OCR-Aufruf eine eigene Instanz. Mit `prefetch=1` holt sich ein Consumer erst dann die nächste Message, wenn er frei ist.
 - Tesseract selbst und die Sprachdaten (Deutsch + Englisch) werden im `ocr-worker/Dockerfile` per `apt` installiert. Lokal ohne Tesseract laufen die Unit-Tests trotzdem, nur die echte OCR schlägt dann mit einer `OcrException` fehl.
 - Konfiguration in `ocr-worker/src/main/resources/application.properties`: `ocr.tessdata-path`, `ocr.language` (`deu+eng`), `ocr.dpi`.
 - MinIO, Tesseract und Elasticsearch sind Service Agents hinter Interfaces (`FileStorage`, `OcrEngine`, `SearchIndex`), der `OcrService` kennt nur diese.
