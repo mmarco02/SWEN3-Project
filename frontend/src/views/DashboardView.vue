@@ -10,7 +10,7 @@ import { auth } from '@/stores/auth'
 import { rules, validateFile } from '@/utils/validation'
 
 const documents = ref([])
-const filter = ref('')
+const search = ref('')
 const newTitle = ref('')
 const titleError = ref('')
 const newFile = ref(null)
@@ -22,18 +22,21 @@ const toDelete = ref(null)
 
 async function load() {
   try {
-    documents.value = await usersApi.documents(auth.user.id, filter.value.trim())
+    const q = search.value.trim()
+    documents.value = q
+      ? await documentsApi.search(q, auth.user.id)
+      : await usersApi.documents(auth.user.id)
     error.value = ''
   } catch (e) {
     error.value = e.message
   }
 }
 
-// reload while typing in the filter, but not on every keystroke
-let filterTimeout
-watch(filter, () => {
-  clearTimeout(filterTimeout)
-  filterTimeout = setTimeout(load, 300)
+// search while typing, but not on every keystroke
+let searchTimeout
+watch(search, () => {
+  clearTimeout(searchTimeout)
+  searchTimeout = setTimeout(load, 300)
 })
 
 // use the file name as title if none was typed yet
@@ -88,8 +91,13 @@ onMounted(load)
   </section>
 
   <section class="card">
-    <FormField v-model="filter" label="Filter by title" type="search" />
-    <DocumentTable :documents="documents" deletable @delete="toDelete = $event" />
+    <FormField v-model="search" label="Search in title and text" type="search" />
+    <DocumentTable
+      :documents="documents"
+      :empty-text="search.trim() ? 'No matching documents' : 'No documents'"
+      deletable
+      @delete="toDelete = $event"
+    />
   </section>
 
   <ConfirmDialog
