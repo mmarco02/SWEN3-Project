@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
  * <ul>
  *     <li>controller: bean validation of the request DTOs (400 with the field errors)</li>
  *     <li>business layer: {@link ServiceException} subclasses (4xx)</li>
- *     <li>service agents: {@link ServiceAgentException} subclasses for MinIO and RabbitMQ (503)</li>
+ *     <li>service agents: {@link ServiceAgentException} subclasses for MinIO, RabbitMQ and Elasticsearch (503)</li>
  *     <li>data access layer: Spring's {@link DataAccessException} (500)</li>
  *     <li>anything else (500)</li>
  * </ul>
@@ -68,6 +68,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(MessagePublishException.class)
     public ProblemDetail handleMessagePublish(MessagePublishException e, HttpServletRequest request) {
         return unavailable("Document processing is not available, please try again later", e, request);
+    }
+
+    @ExceptionHandler(DocumentSearchException.class)
+    public ProblemDetail handleDocumentSearch(DocumentSearchException e, HttpServletRequest request) {
+        return unavailable("Search is not available, please try again later", e, request);
     }
 
     // data access layer

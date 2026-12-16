@@ -8,6 +8,7 @@ import fh.swen.paperless.exception.MessagePublishException;
 import fh.swen.paperless.exception.NotFoundException;
 import fh.swen.paperless.messaging.DocumentEventPublisher;
 import fh.swen.paperless.persistence.DocumentRepository;
+import fh.swen.paperless.search.DocumentSearch;
 import fh.swen.paperless.storage.FileStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,9 @@ class DocumentServiceTest {
 
     @Mock
     private DocumentEventPublisher eventPublisher;   // Attrappe statt RabbitMQ
+
+    @Mock
+    private DocumentSearch documentSearch;   // Attrappe statt Elasticsearch
 
     @InjectMocks
     private DocumentService documentService;
@@ -99,19 +103,44 @@ class DocumentServiceTest {
     }
 
     @Test
-    void searchByTitle_delegatesToRepository() {
-        when(documentRepository.findAllByTitleContainingIgnoreCase("miet")).thenReturn(List.of(document));
+    void search_returnsDocumentsInOrderOfSearchHits() {
+        Document stromrechnung = Document.builder().id(20L).title("Stromrechnung").owner(owner).build();
+        when(userService.fetchById(1L)).thenReturn(owner);
+        when(documentSearch.search(1L, "hello")).thenReturn(List.of(20L, 10L));
+        when(documentRepository.findAllById(List.of(20L, 10L))).thenReturn(List.of(document, stromrechnung));
 
-        assertThat(documentService.searchByTitle("miet")).containsExactly(document);
+        // die Datenbank liefert in beliebiger Reihenfolge, die Relevanz-Reihenfolge von Elasticsearch bleibt
+        assertThat(documentService.search(1L, "hello")).containsExactly(stromrechnung, document);
     }
 
     @Test
-    void searchByOwnerAndTitle_returnsMatchingDocuments() {
+    void search_skipsDocumentsThatAreDeletedOrBelongToAnotherOwner() {
+        User other = User.builder().id(2L).username("anna").passwordHash("hashed").build();
+        Document foreign = Document.builder().id(40L).title("Fremd").owner(other).build();
         when(userService.fetchById(1L)).thenReturn(owner);
-        when(documentRepository.findAllByOwnerIdAndTitleContainingIgnoreCase(1L, "miet"))
-                .thenReturn(List.of(document));
+        // 30 ist gelöscht, 40 hat inzwischen einen anderen Besitzer, der Index ist bei beiden veraltet
+        when(documentSearch.search(1L, "hello")).thenReturn(List.of(10L, 30L, 40L));
+        when(documentRepository.findAllById(List.of(10L, 30L, 40L))).thenReturn(List.of(document, foreign));
 
-        assertThat(documentService.searchByOwnerAndTitle(1L, "miet")).containsExactly(document);
+        assertThat(documentService.search(1L, "hello")).containsExactly(document);
+    }
+
+    @Test
+    void search_returnsEmptyList_whenNothingMatches() {
+        when(userService.fetchById(1L)).thenReturn(owner);
+        when(documentSearch.search(1L, "nichts")).thenReturn(List.of());
+
+        assertThat(documentService.search(1L, "nichts")).isEmpty();
+        verifyNoInteractions(documentRepository);
+    }
+
+    @Test
+    void search_throwsNotFound_whenOwnerMissing() {
+        when(userService.fetchById(99L)).thenThrow(new NotFoundException("User with id 99 not found"));
+
+        assertThatThrownBy(() -> documentService.search(99L, "hello"))
+                .isInstanceOf(NotFoundException.class);
+        verifyNoInteractions(documentSearch);
     }
 
     @Test

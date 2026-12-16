@@ -10,9 +10,5 @@ import java.util.List;
 public interface DocumentRepository extends JpaRepository<Document, Long> {
     List<Document> findAllByOwnerId(Long ownerId);
 
-    List<Document> findAllByTitleContainingIgnoreCase(String title);
-
-    List<Document> findAllByOwnerIdAndTitleContainingIgnoreCase(Long ownerId, String title);
-
     List<Document> findAllByTagsId(Long tagId);
 }

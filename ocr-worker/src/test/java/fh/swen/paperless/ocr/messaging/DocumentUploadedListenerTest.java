@@ -36,7 +36,7 @@ class DocumentUploadedListenerTest {
     void onDocumentUploaded_passesJobToOcrService() {
         listener.onDocumentUploaded(event(10L, "key-1"));
 
-        verify(ocrService).process(new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf"));
+        verify(ocrService).process(new OcrJob(10L, 1L, "Mietvertrag", "key-1", "mietvertrag.pdf", "application/pdf"));
     }
 
     @Test
@@ -51,7 +51,7 @@ class DocumentUploadedListenerTest {
 
     @Test
     void onDocumentUploaded_rejectsMessage_whenDocumentUnreadable() {
-        OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
+        OcrJob job = new OcrJob(10L, 1L, "Mietvertrag", "key-1", "mietvertrag.pdf", "application/pdf");
         doThrow(new UnreadableDocumentException("Document 10 is not a readable PDF")).when(ocrService).process(job);
 
         // kaputte Datei: erneutes Zustellen hilft nicht -> Dead Letter Queue
@@ -62,7 +62,7 @@ class DocumentUploadedListenerTest {
 
     @Test
     void onDocumentUploaded_rejectsMessage_whenServiceAgentFails() {
-        OcrJob job = new OcrJob(10L, "key-1", "mietvertrag.pdf", "application/pdf");
+        OcrJob job = new OcrJob(10L, 1L, "Mietvertrag", "key-1", "mietvertrag.pdf", "application/pdf");
         OcrException tesseractMissing = new OcrException("OCR failed", new UnsatisfiedLinkError("tesseract"));
         doThrow(tesseractMissing).when(ocrService).process(job);
 

@@ -5,13 +5,14 @@ import { formatDate } from '@/utils/format'
 defineProps({
   documents: { type: Array, required: true },
   deletable: { type: Boolean, default: false },
+  emptyText: { type: String, default: 'No documents' },
 })
 
 defineEmits(['delete'])
 </script>
 
 <template>
-  <p v-if="!documents.length" class="muted">No documents</p>
+  <p v-if="!documents.length" class="muted">{{ emptyText }}</p>
   <table v-else>
     <thead>
       <tr>
