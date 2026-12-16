@@ -25,6 +25,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jackson</artifactId>
         </dependency>
+        <!-- writes the OCR text into the Elasticsearch index that the REST server searches -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-elasticsearch</artifactId>
+        </dependency>
         <!-- Java wrapper for the native Tesseract library (installed in the Docker image), brings PDFBox along -->
         <dependency>
             <groupId>net.sourceforge.tess4j</groupId>
