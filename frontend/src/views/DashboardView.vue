@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DocumentTable from '@/components/DocumentTable.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
@@ -7,6 +7,7 @@ import FileField from '@/components/FileField.vue'
 import FormField from '@/components/FormField.vue'
 import { documentsApi, usersApi } from '@/api'
 import { auth } from '@/stores/auth'
+import { isProcessing, POLL_INTERVAL } from '@/utils/status'
 import { rules, validateFile } from '@/utils/validation'
 
 const documents = ref([])
@@ -30,6 +31,14 @@ async function load() {
   } catch (e) {
     error.value = e.message
   }
+  schedulePoll()
+}
+
+// reload until the OCR worker has processed all documents
+let pollTimeout
+function schedulePoll() {
+  clearTimeout(pollTimeout)
+  if (documents.value.some(isProcessing)) pollTimeout = setTimeout(load, POLL_INTERVAL)
 }
 
 // search while typing, but not on every keystroke
@@ -75,6 +84,10 @@ async function confirmDelete() {
 }
 
 onMounted(load)
+onBeforeUnmount(() => {
+  clearTimeout(searchTimeout)
+  clearTimeout(pollTimeout)
+})
 </script>
 
 <template>

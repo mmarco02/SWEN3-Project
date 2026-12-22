@@ -1,4 +1,5 @@
 <script setup>
+import StatusBadge from './StatusBadge.vue'
 import TagChip from './TagChip.vue'
 import { formatDate } from '@/utils/format'
 
@@ -19,6 +20,7 @@ defineEmits(['delete'])
         <th>Title</th>
         <th>File</th>
         <th>Tags</th>
+        <th>Status</th>
         <th>Created</th>
         <th>Updated</th>
         <th v-if="deletable"></th>
@@ -33,6 +35,7 @@ defineEmits(['delete'])
         <td>
           <TagChip v-for="tag in doc.tags" :key="tag" :name="tag" />
         </td>
+        <td><StatusBadge :document="doc" /></td>
         <td>{{ formatDate(doc.createdAt) }}</td>
         <td>{{ formatDate(doc.updatedAt) }}</td>
         <td v-if="deletable" class="actions">
