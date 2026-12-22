@@ -1,15 +1,17 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ErrorMessage from '@/components/ErrorMessage.vue'
 import FilePreview from '@/components/FilePreview.vue'
 import FormField from '@/components/FormField.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import TagChip from '@/components/TagChip.vue'
 import TagPicker from '@/components/TagPicker.vue'
 import { documentsApi, tagsApi } from '@/api'
 import { auth } from '@/stores/auth'
 import { formatDate, formatSize } from '@/utils/format'
+import { isProcessing, POLL_INTERVAL } from '@/utils/status'
 import { rules } from '@/utils/validation'
 
 const props = defineProps({
@@ -34,6 +36,23 @@ const availableTags = computed(() => allTags.value.filter((tag) => !document.val
 function show(doc) {
   document.value = doc
   title.value = doc.title
+  schedulePoll()
+}
+
+// reload until the OCR worker has reported back, the title field is left as it is
+let pollTimeout
+function schedulePoll() {
+  clearTimeout(pollTimeout)
+  if (isProcessing(document.value)) pollTimeout = setTimeout(refresh, POLL_INTERVAL)
+}
+
+async function refresh() {
+  try {
+    document.value = await documentsApi.getById(props.id)
+  } catch {
+    // keep the last state, the next try or action shows the error
+  }
+  schedulePoll()
 }
 
 async function load() {
@@ -83,6 +102,7 @@ async function deleteDocument() {
 }
 
 onMounted(load)
+onBeforeUnmount(() => clearTimeout(pollTimeout))
 </script>
 
 <template>
@@ -124,9 +144,12 @@ onMounted(load)
     </section>
 
     <section v-if="document.fileName" class="card">
-      <h2>Text</h2>
+      <div class="row-between">
+        <h2>Text</h2>
+        <StatusBadge :document="document" />
+      </div>
       <!-- content is null until the OCR worker has reported back -->
-      <p v-if="document.content === null" class="muted">Text recognition in progress, reload the page in a moment.</p>
+      <p v-if="document.content === null" class="muted">Text recognition in progress…</p>
       <p v-else-if="!document.content" class="muted">No text recognized</p>
       <pre v-else class="ocr-text">{{ document.content }}</pre>
     </section>
